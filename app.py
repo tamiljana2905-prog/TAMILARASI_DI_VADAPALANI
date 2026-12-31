@@ -12,10 +12,8 @@ st.set_page_config(
     initial_sidebar_state="collapsed"
 )
 
-# ==========================================
-# உங்கள் GOOGLE SHEET ID-ஐ இங்கே பேஸ்ட் செய்யவும்
-# ==========================================
-DEFAULT_SHEET_ID = "1RYYZZjta9aoCUNDuwztj7HODVLHEm0628KK2Iv-KETQே"
+# உங்கள் Google Sheet ID
+DEFAULT_SHEET_ID = "1RYYZZjta9aoCUNDuwztj7HODVLHEm0628KK2Iv-KETQ"
 
 # --- Navy Blue Styling & Hide Sidebar ---
 st.markdown("""
@@ -64,17 +62,19 @@ SCOPES = [
 ]
 
 SHOP_COLS = [
-    "Shop_ID", "Shop_Name", "License_No", "Area",
-    "Owner_Name", "Phone", "Last_Inspected_Date", "Last_Status"
+    "S.NO", "form20_license", "form21_license", "form20b_license",
+    "form21b_license", "firm_name", "address", "pin_code",
+    "ret_done_date", "ret_exp_date", "business_licence_type"
 ]
 
 LOG_COLS = [
-    "Log_ID", "Inspection_Date", "Shop_ID", "Shop_Name", "License_No", "Area",
-    "Inspection_Type", "Pharmacist_Present", "License_Valid", "Schedule_H_H1_OK",
-    "Cold_Storage_OK", "No_Expired_Drugs", "Status", "Remarks", "Follow_Up_Date"
+    "Log_ID", "Inspection_Date", "S.NO", "firm_name", "business_licence_type",
+    "pin_code", "Licenses", "Inspection_Type", "Pharmacist_Present",
+    "License_Valid", "Schedule_H_H1_OK", "Cold_Storage_OK",
+    "No_Expired_Drugs", "Status", "Remarks", "Follow_Up_Date"
 ]
 
-# --- Google Sheets Connection (Local JSON + Cloud Secrets Support) ---
+# --- Google Sheets Connection ---
 @st.cache_resource
 def get_gspread_client():
     if os.path.exists("service_account.json"):
@@ -82,7 +82,7 @@ def get_gspread_client():
     elif "gcp_service_account" in st.secrets:
         creds = Credentials.from_service_account_info(dict(st.secrets["gcp_service_account"]), scopes=SCOPES)
     else:
-        raise FileNotFoundError("`service_account.json` ஃபைல் இந்த ஃபோல்டரில் இல்லை.")
+        raise FileNotFoundError("Secrets அல்லது `service_account.json` கிடைக்கவில்லை.")
     return gspread.authorize(creds)
 
 def get_workbook():
@@ -94,14 +94,11 @@ def get_workbook():
 def load_data():
     wb = get_workbook()
 
-    # 1. Load Shops_Master (or first sheet)
-    try:
-        shops_ws = wb.worksheet("Shops_Master")
-    except gspread.WorksheetNotFound:
-        shops_ws = wb.get_worksheet(0)
-
+    # 1. Load Master Sheet (first tab)
+    shops_ws = wb.get_worksheet(0)
     shops_records = shops_ws.get_all_records()
     shops_df = pd.DataFrame(shops_records).astype(str) if shops_records else pd.DataFrame(columns=SHOP_COLS)
+    shops_df.columns = [c.strip() for c in shops_df.columns]
     for c in SHOP_COLS:
         if c not in shops_df.columns:
             shops_df[c] = ""
@@ -121,38 +118,40 @@ def load_data():
             logs_df[c] = ""
     logs_df = logs_df[LOG_COLS].fillna("")
 
+    # Compute Last_Inspected_Date & Last_Status from Inspection_Logs
+    if not logs_df.empty and not shops_df.empty:
+        latest_logs = (
+            logs_df.sort_values("Inspection_Date")
+            .groupby("S.NO", as_index=False)
+            .last()[["S.NO", "Inspection_Date", "Status"]]
+            .rename(columns={"Inspection_Date": "Last_Inspected_Date", "Status": "Last_Status"})
+        )
+        shops_df = shops_df.merge(latest_logs, on="S.NO", how="left").fillna("")
+    else:
+        shops_df["Last_Inspected_Date"] = ""
+        shops_df["Last_Status"] = ""
+
     return shops_df, logs_df
 
-def save_inspection_to_sheet(log_row, shop_id, insp_date_str, status):
+def save_inspection_to_sheet(log_row):
     wb = get_workbook()
     logs_ws = wb.worksheet("Inspection_Logs")
     logs_ws.append_row(log_row, value_input_option="USER_ENTERED")
-
-    try:
-        shops_ws = wb.worksheet("Shops_Master")
-    except gspread.WorksheetNotFound:
-        shops_ws = wb.get_worksheet(0)
-
-    headers = shops_ws.row_values(1)
-    if "Shop_ID" in headers and "Last_Inspected_Date" in headers and "Last_Status" in headers:
-        id_col = headers.index("Shop_ID") + 1
-        date_col = headers.index("Last_Inspected_Date") + 1
-        status_col = headers.index("Last_Status") + 1
-        cell = shops_ws.find(str(shop_id), in_column=id_col)
-        if cell:
-            shops_ws.update_cell(cell.row, date_col, insp_date_str)
-            shops_ws.update_cell(cell.row, status_col, status)
-
     st.cache_data.clear()
 
 def add_shop_to_sheet(shop_row):
     wb = get_workbook()
-    try:
-        shops_ws = wb.worksheet("Shops_Master")
-    except gspread.WorksheetNotFound:
-        shops_ws = wb.get_worksheet(0)
+    shops_ws = wb.get_worksheet(0)
     shops_ws.append_row(shop_row, value_input_option="USER_ENTERED")
     st.cache_data.clear()
+
+def format_licenses(row):
+    lics = []
+    if str(row["form20_license"]).strip(): lics.append(f"20: {row['form20_license']}")
+    if str(row["form21_license"]).strip(): lics.append(f"21: {row['form21_license']}")
+    if str(row["form20b_license"]).strip(): lics.append(f"20B: {row['form20b_license']}")
+    if str(row["form21b_license"]).strip(): lics.append(f"21B: {row['form21b_license']}")
+    return " | ".join(lics) if lics else "N/A"
 
 # --- Header ---
 col_h1, col_h2 = st.columns([5, 1])
@@ -160,7 +159,7 @@ with col_h1:
     st.markdown("""
         <div class="main-header">
             <h2>Drug Inspection Management Portal</h2>
-            <p>Live Google Sheets Sync • Daily Inspections, Checklist & Remarks</p>
+            <p>Live Google Sheets Sync • Daily Inspections, License Tracking & Remarks</p>
         </div>
     """, unsafe_allow_html=True)
 with col_h2:
@@ -169,17 +168,11 @@ with col_h2:
         st.cache_data.clear()
         st.rerun()
 
-# --- Load Live Data ---
+# --- Load Data ---
 try:
     shops_df, logs_df = load_data()
 except Exception as e:
     st.error(f"Google Sheet இணைப்பில் பிழை: {e}")
-    st.info(
-        "சரிபார்க்க வேண்டியவை:\n"
-        "1. `service_account.json` ஃபைல் `TAMIL DRUG INSPECTOR` ஃபோல்டரில் உள்ளதா?\n"
-        "2. `app.py`-ல் உள்ள `DEFAULT_SHEET_ID` சரியாக உள்ளதா?\n"
-        "3. Google Sheet-ல் `client_email` முகவரிக்கு **Editor** அனுமதி கொடுத்துள்ளீர்களா?"
-    )
     st.stop()
 
 # --- Top Desktop Navigation Tabs ---
@@ -202,7 +195,7 @@ with tab1:
     today_count = len(logs_df[logs_df["Inspection_Date"] == today_str])
 
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric("மொத்த கடைகள் (Total)", total_shops)
+    c1.metric("மொத்த கடைகள் (Total Firms)", total_shops)
     c2.metric("இன்றைய ஆய்வுகள் (Today)", today_count)
     c3.metric("முடிந்த கடைகள் (Inspected)", inspected_shops)
     c4.metric("நிலுவையில் உள்ளவை (Pending)", pending_shops)
@@ -222,76 +215,91 @@ with tab2:
     if shops_df.empty:
         st.warning("Google Sheet-ல் கடைகளின் விவரம் இல்லை.")
     else:
-        areas = ["All Areas"] + sorted([a for a in shops_df["Area"].unique().tolist() if a.strip() != ""])
-        col_a, col_b = st.columns([1, 2])
-        selected_area = col_a.selectbox("ஏரியா தேர்வு (Area)", areas)
+        f1, f2, f3 = st.columns([1, 1, 2])
+        pins = ["All Pin Codes"] + sorted([p for p in shops_df["pin_code"].unique().tolist() if p.strip() != ""])
+        types = ["All Types"] + sorted([t for t in shops_df["business_licence_type"].unique().tolist() if t.strip() != ""])
 
-        filtered = shops_df if selected_area == "All Areas" else shops_df[shops_df["Area"] == selected_area]
-        shop_options = filtered.apply(
-            lambda r: f"{r['Shop_ID']} | {r['Shop_Name']} ({r['License_No']})", axis=1
-        ).tolist()
+        sel_pin = f1.selectbox("Pin Code", pins)
+        sel_type = f2.selectbox("Licence Type", types)
 
-        selected_label = col_b.selectbox("கடையைத் தேர்ந்தெடுக்கவும் (Select Shop)", shop_options)
-        selected_id = selected_label.split(" | ")[0]
-        shop_row = filtered[filtered["Shop_ID"] == selected_id].iloc[0]
+        filtered = shops_df.copy()
+        if sel_pin != "All Pin Codes":
+            filtered = filtered[filtered["pin_code"] == sel_pin]
+        if sel_type != "All Types":
+            filtered = filtered[filtered["business_licence_type"] == sel_type]
 
-        st.info(
-            f"**Shop:** {shop_row['Shop_Name']} | **License:** {shop_row['License_No']} | "
-            f"**Owner:** {shop_row['Owner_Name']} ({shop_row['Phone']}) | "
-            f"**Last Inspected:** {shop_row['Last_Inspected_Date'] or 'Never'}"
-        )
+        if filtered.empty:
+            st.warning("இந்த வடிகட்டியில் கடைகள் இல்லை.")
+        else:
+            shop_options = filtered.apply(
+                lambda r: f"{r['S.NO']} | {r['firm_name']} ({r['pin_code']})", axis=1
+            ).tolist()
 
-        with st.form("inspection_form", clear_on_submit=True):
-            c1, c2 = st.columns(2)
-            insp_date = c1.date_input("ஆய்வு தேதி (Date)", value=date.today())
-            insp_type = c2.selectbox("ஆய்வு வகை (Type)", ["Routine", "Surprise", "Complaint-Based", "Follow-Up"])
+            selected_label = f3.selectbox("கடையைத் தேர்ந்தெடுக்கவும் (Select Firm)", shop_options)
+            selected_sno = selected_label.split(" | ")[0]
+            shop_row = filtered[filtered["S.NO"] == selected_sno].iloc[0]
+            lic_summary = format_licenses(shop_row)
 
-            st.markdown("**அடிப்படை சரிபார்ப்புப் பட்டியல் (Checklist)**")
-            k1, k2, k3 = st.columns(3)
-            pharmacist_ok = k1.checkbox("Pharmacist Present", value=True)
-            license_ok = k2.checkbox("Valid License Displayed", value=True)
-            schedule_ok = k3.checkbox("Schedule H / H1 Register OK", value=True)
-
-            k4, k5 = st.columns(2)
-            cold_ok = k4.checkbox("Cold Storage / Fridge Temp OK", value=True)
-            no_expired = k5.checkbox("No Expired Drugs Found", value=True)
-
-            c3, c4 = st.columns(2)
-            status = c3.selectbox(
-                "நடவடிக்கை / நிலை (Status)",
-                ["Satisfactory", "Verbal Warning", "Show Cause Notice", "Sample Drawn", "Stop Sale / Seizure"]
+            st.info(
+                f"**Firm:** {shop_row['firm_name']} ({shop_row['business_licence_type']})  \n"
+                f"**Address:** {shop_row['address']} - {shop_row['pin_code']}  \n"
+                f"**Licenses:** {lic_summary}  \n"
+                f"**Retention:** Done: `{shop_row['ret_done_date'] or '-'}` | Exp: `{shop_row['ret_exp_date'] or '-'}` | "
+                f"**Last Inspected:** `{shop_row['Last_Inspected_Date'] or 'Never'}`"
             )
-            follow_up = c4.date_input("மறு ஆய்வு தேதி (Follow-Up - Optional)", value=None)
 
-            remarks = st.text_area("விரிவான குறிப்புகள் (Remarks)", height=120)
+            with st.form("inspection_form", clear_on_submit=True):
+                c1, c2 = st.columns(2)
+                insp_date = c1.date_input("ஆய்வு தேதி (Date)", value=date.today())
+                insp_type = c2.selectbox("ஆய்வு வகை (Type)", ["Routine", "Surprise", "Complaint-Based", "Follow-Up"])
 
-            if st.form_submit_button("✅ Save to Google Sheet", type="primary"):
-                log_id = f"INSP-{datetime.now().strftime('%Y%m%d%H%M%S')}"
-                insp_date_str = insp_date.strftime("%Y-%m-%d")
-                follow_up_str = follow_up.strftime("%Y-%m-%d") if follow_up else ""
+                st.markdown("**அடிப்படை சரிபார்ப்புப் பட்டியல் (Checklist)**")
+                k1, k2, k3 = st.columns(3)
+                pharmacist_ok = k1.checkbox("Pharmacist Present", value=True)
+                license_ok = k2.checkbox("Valid License Displayed", value=True)
+                schedule_ok = k3.checkbox("Schedule H / H1 Register OK", value=True)
 
-                new_row = [
-                    log_id,
-                    insp_date_str,
-                    shop_row["Shop_ID"],
-                    shop_row["Shop_Name"],
-                    shop_row["License_No"],
-                    shop_row["Area"],
-                    insp_type,
-                    "Yes" if pharmacist_ok else "No",
-                    "Yes" if license_ok else "No",
-                    "Yes" if schedule_ok else "No",
-                    "Yes" if cold_ok else "No",
-                    "Yes" if no_expired else "No",
-                    status,
-                    remarks.strip(),
-                    follow_up_str
-                ]
+                k4, k5 = st.columns(2)
+                cold_ok = k4.checkbox("Cold Storage / Fridge Temp OK", value=True)
+                no_expired = k5.checkbox("No Expired Drugs Found", value=True)
 
-                with st.spinner("Google Sheet-ல் சேமிக்கப்படுகிறது..."):
-                    save_inspection_to_sheet(new_row, shop_row["Shop_ID"], insp_date_str, status)
-                st.success(f"பதிவு Google Sheet-ல் சேமிக்கப்பட்டது! (Log ID: {log_id})")
-                st.rerun()
+                c3, c4 = st.columns(2)
+                status = c3.selectbox(
+                    "நடவடிக்கை / நிலை (Status)",
+                    ["Satisfactory", "Verbal Warning", "Show Cause Notice", "Sample Drawn", "Stop Sale / Seizure"]
+                )
+                follow_up = c4.date_input("மறு ஆய்வு தேதி (Follow-Up - Optional)", value=None)
+
+                remarks = st.text_area("விரிவான குறிப்புகள் (Remarks)", height=120)
+
+                if st.form_submit_button("✅ Save to Google Sheet", type="primary"):
+                    log_id = f"INSP-{datetime.now().strftime('%Y%m%d%H%M%S')}"
+                    insp_date_str = insp_date.strftime("%Y-%m-%d")
+                    follow_up_str = follow_up.strftime("%Y-%m-%d") if follow_up else ""
+
+                    new_row = [
+                        log_id,
+                        insp_date_str,
+                        shop_row["S.NO"],
+                        shop_row["firm_name"],
+                        shop_row["business_licence_type"],
+                        shop_row["pin_code"],
+                        lic_summary,
+                        insp_type,
+                        "Yes" if pharmacist_ok else "No",
+                        "Yes" if license_ok else "No",
+                        "Yes" if schedule_ok else "No",
+                        "Yes" if cold_ok else "No",
+                        "Yes" if no_expired else "No",
+                        status,
+                        remarks.strip(),
+                        follow_up_str
+                    ]
+
+                    with st.spinner("Google Sheet-ல் சேமிக்கப்படுகிறது..."):
+                        save_inspection_to_sheet(new_row)
+                    st.success(f"பதிவு Google Sheet-ல் சேமிக்கப்பட்டது! (Log ID: {log_id})")
+                    st.rerun()
 
 # ==========================================
 # TAB 3: PENDING SHOPS
@@ -299,8 +307,18 @@ with tab2:
 with tab3:
     st.subheader("இன்னும் ஆய்வு செய்யப்படாத கடைகள் (Pending Shops)")
     pending_df = shops_df[shops_df["Last_Inspected_Date"].str.strip() == ""]
+
+    p1, p2 = st.columns(2)
+    pin_f = p1.multiselect("Pin Code வடிகட்டி", sorted([p for p in pending_df["pin_code"].unique() if p.strip()]))
+    type_f = p2.multiselect("Licence Type வடிகட்டி", sorted([t for t in pending_df["business_licence_type"].unique() if t.strip()]))
+
+    if pin_f:
+        pending_df = pending_df[pending_df["pin_code"].isin(pin_f)]
+    if type_f:
+        pending_df = pending_df[pending_df["business_licence_type"].isin(type_f)]
+
     st.write(f"மொத்த நிலுவைக் கடைகள்: **{len(pending_df)}**")
-    st.dataframe(pending_df, use_container_width=True, hide_index=True)
+    st.dataframe(pending_df[SHOP_COLS], use_container_width=True, hide_index=True)
 
 # ==========================================
 # TAB 4: HISTORY & REPORTS
@@ -310,15 +328,16 @@ with tab4:
     if logs_df.empty:
         st.info("பதிவுகள் எதுவும் இல்லை.")
     else:
-        f1, f2 = st.columns([2, 1])
-        search = f1.text_input("கடை பெயர் / License No தேடு")
-        status_f = f2.multiselect("Status வடிகட்டி", sorted(logs_df["Status"].unique().tolist()))
+        h1, h2 = st.columns([2, 1])
+        search = h1.text_input("Firm Name / License / Pin Code தேடு")
+        status_f = h2.multiselect("Status வடிகட்டி", sorted(logs_df["Status"].unique().tolist()))
 
         filtered_logs = logs_df.copy()
         if search:
             mask = (
-                filtered_logs["Shop_Name"].str.contains(search, case=False) |
-                filtered_logs["License_No"].str.contains(search, case=False)
+                filtered_logs["firm_name"].str.contains(search, case=False) |
+                filtered_logs["Licenses"].str.contains(search, case=False) |
+                filtered_logs["pin_code"].str.contains(search, case=False)
             )
             filtered_logs = filtered_logs[mask]
         if status_f:
@@ -338,23 +357,47 @@ with tab4:
 # TAB 5: ADD NEW SHOP
 # ==========================================
 with tab5:
-    st.subheader("புதிய கடை சேர்க்க (Add Shop to Google Sheet)")
-    with st.form("add_shop_form", clear_on_submit=True):
-        c1, c2 = st.columns(2)
-        s_name = c1.text_input("Shop Name*")
-        s_lic = c2.text_input("License No*")
-        c3, c4, c5 = st.columns(3)
-        s_area = c3.text_input("Area*")
-        s_owner = c4.text_input("Owner Name")
-        s_phone = c5.text_input("Phone")
+    st.subheader("புதிய கடை சேர்க்க (Add Firm to Google Sheet)")
+    next_sno = str(len(shops_df) + 1)
 
-        if st.form_submit_button("➕ Add Shop", type="primary"):
-            if s_name and s_lic and s_area:
-                new_id = f"SH{len(shops_df) + 1:03d}"
-                new_shop_row = [new_id, s_name, s_lic, s_area, s_owner, s_phone, "", ""]
+    with st.form("add_shop_form", clear_on_submit=True):
+        r1c1, r1c2, r1c3 = st.columns([1, 2, 1])
+        sno = r1c1.text_input("S.NO*", value=next_sno)
+        firm_name = r1c2.text_input("Firm Name*")
+        lic_type = r1c3.selectbox("Business Licence Type*", ["Retail", "Wholesale", "Retail & Wholesale", "Other"])
+
+        r2c1, r2c2, r2c3, r2c4 = st.columns(4)
+        f20 = r2c1.text_input("Form 20 License")
+        f21 = r2c2.text_input("Form 21 License")
+        f20b = r2c3.text_input("Form 20B License")
+        f21b = r2c4.text_input("Form 21B License")
+
+        r3c1, r3c2 = st.columns([3, 1])
+        address = r3c1.text_input("Address*")
+        pin_code = r3c2.text_input("Pin Code*")
+
+        r4c1, r4c2 = st.columns(2)
+        ret_done = r4c1.date_input("Retention Done Date (Optional)", value=None)
+        ret_exp = r4c2.date_input("Retention Expiry Date (Optional)", value=None)
+
+        if st.form_submit_button("➕ Add Firm to Google Sheet", type="primary"):
+            if sno.strip() and firm_name.strip() and address.strip():
+                new_shop_row = [
+                    sno.strip(),
+                    f20.strip(),
+                    f21.strip(),
+                    f20b.strip(),
+                    f21b.strip(),
+                    firm_name.strip(),
+                    address.strip(),
+                    pin_code.strip(),
+                    ret_done.strftime("%Y-%m-%d") if ret_done else "",
+                    ret_exp.strftime("%Y-%m-%d") if ret_exp else "",
+                    lic_type
+                ]
                 with st.spinner("Google Sheet-ல் சேர்க்கப்படுகிறது..."):
                     add_shop_to_sheet(new_shop_row)
-                st.success(f"{s_name} ({new_id}) Google Sheet-ல் சேர்க்கப்பட்டது!")
+                st.success(f"{firm_name} (S.NO: {sno}) Google Sheet-ல் வெற்றிகரமாகச் சேர்க்கப்பட்டது!")
                 st.rerun()
             else:
-                st.error("Shop Name, License No, மற்றும் Area கட்டாயம்.")
+                st.error("S.NO, Firm Name, மற்றும் Address கட்டாயம்.")
