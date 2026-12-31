@@ -190,10 +190,13 @@ tab1, tab2, tab3, tab4, tab5 = st.tabs([
 # TAB 1: DASHBOARD
 # ==========================================
 with tab1:
+    from datetime import timedelta
+
     total_shops = len(shops_df)
     inspected_shops = len(shops_df[shops_df["Last_Inspected_Date"].str.strip() != ""])
     pending_shops = total_shops - inspected_shops
     today_str = date.today().strftime("%Y-%m-%d")
+    tomorrow_str = (date.today() + timedelta(days=1)).strftime("%Y-%m-%d")
     today_count = len(logs_df[logs_df["Inspection_Date"] == today_str])
 
     c1, c2, c3, c4 = st.columns(4)
@@ -202,28 +205,40 @@ with tab1:
     c3.metric("முடிந்த கடைகள் (Inspected)", inspected_shops)
     c4.metric("நிலுவையில் உள்ளவை (Pending)", pending_shops)
 
-    # --- Follow-Up Alerts ---
+    st.markdown("---")
+    st.subheader("📅 Follow-Up அட்டவணை (Today, Tomorrow & Upcoming)")
+
     if not logs_df.empty:
         fu_df = logs_df[logs_df["Follow_Up_Date"].str.strip() != ""].copy()
-        today_fu = fu_df[fu_df["Follow_Up_Date"] == today_str]
-        overdue_fu = fu_df[fu_df["Follow_Up_Date"] < today_str]
+        fu_cols = ["Follow_Up_Date", "firm_name", "pin_code", "Status", "Remarks"]
 
-        if not today_fu.empty:
-            st.warning(f"🔔 இன்றைய Follow-Up கடைகள்: **{len(today_fu)}**")
-            st.dataframe(
-                today_fu[["Follow_Up_Date", "firm_name", "pin_code", "Status", "Remarks"]],
-                use_container_width=True,
-                hide_index=True
-            )
+        overdue_fu = fu_df[fu_df["Follow_Up_Date"] < today_str]
+        today_fu = fu_df[fu_df["Follow_Up_Date"] == today_str]
+        tomorrow_fu = fu_df[fu_df["Follow_Up_Date"] == tomorrow_str]
+        upcoming_fu = fu_df[fu_df["Follow_Up_Date"] > tomorrow_str].sort_values("Follow_Up_Date")
 
         if not overdue_fu.empty:
-            st.error(f"⚠️ தவறிய (Overdue) Follow-Up கடைகள்: **{len(overdue_fu)}**")
-            st.dataframe(
-                overdue_fu[["Follow_Up_Date", "firm_name", "pin_code", "Status", "Remarks"]],
-                use_container_width=True,
-                hide_index=True
-            )
+            st.error(f"⚠️ தவறிய (Overdue) Follow-Up கடைகள்: {len(overdue_fu)}")
+            st.dataframe(overdue_fu[fu_cols], use_container_width=True, hide_index=True)
 
+        if not today_fu.empty:
+            st.warning(f"🔔 இன்று ({today_str}) போக வேண்டிய கடைகள்: {len(today_fu)}")
+            st.dataframe(today_fu[fu_cols], use_container_width=True, hide_index=True)
+
+        if not tomorrow_fu.empty:
+            st.info(f"📌 நாளை ({tomorrow_str}) போக வேண்டிய கடைகள்: {len(tomorrow_fu)}")
+            st.dataframe(tomorrow_fu[fu_cols], use_container_width=True, hide_index=True)
+
+        if not upcoming_fu.empty:
+            st.success(f"🗓️ வரவிருக்கும் (Upcoming) Follow-Up கடைகள்: {len(upcoming_fu)}")
+            st.dataframe(upcoming_fu[fu_cols], use_container_width=True, hide_index=True)
+
+        if overdue_fu.empty and today_fu.empty and tomorrow_fu.empty and upcoming_fu.empty:
+            st.info("தற்போது எந்தக் கடைக்கும் Follow-Up தேதி செட் செய்யப்படவில்லை.")
+    else:
+        st.info("தற்போது எந்தக் கடைக்கும் Follow-Up தேதி செட் செய்யப்படவில்லை.")
+
+    st.markdown("---")
     st.subheader("சமீபத்திய ஆய்வுகள் (Recent Inspections)")
     if not logs_df.empty:
         st.dataframe(logs_df.tail(15).iloc[::-1], use_container_width=True, hide_index=True)
