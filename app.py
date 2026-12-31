@@ -2,7 +2,7 @@ import streamlit as st
 import pandas as pd
 import gspread
 from google.oauth2.service_account import Credentials
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 import os
 
 st.set_page_config(
@@ -68,8 +68,8 @@ SHOP_COLS = [
 ]
 
 LOG_COLS = [
-    "Log_ID", "Inspection_Date", "S.NO", "firm_name", "business_licence_type",
-    "pin_code", "Licenses", "Inspection_Type",
+    "Log_ID", "Inspection_Date", "Time_From", "Time_To", "S.NO", "firm_name",
+    "business_licence_type", "pin_code", "Licenses", "Inspection_Type",
     "Pharmacist_or_Competent_Person_Present",
     "Schedule_H1_Register_OK", "H1_Register_Filled_Upto",
     "Sample_Drawn", "Sample_Number",
@@ -190,8 +190,6 @@ tab1, tab2, tab3, tab4, tab5 = st.tabs([
 # TAB 1: DASHBOARD
 # ==========================================
 with tab1:
-    from datetime import timedelta
-
     total_shops = len(shops_df)
     inspected_shops = len(shops_df[shops_df["Last_Inspected_Date"].str.strip() != ""])
     pending_shops = total_shops - inspected_shops
@@ -246,7 +244,6 @@ with tab1:
         else:
             st.info("இன்னும் எந்த ஆய்வும் பதிவு செய்யப்படவில்லை.")
 
-
 # ==========================================
 # TAB 2: NEW INSPECTION ENTRY
 # ==========================================
@@ -290,9 +287,12 @@ with tab2:
             )
 
             with st.form("inspection_form", clear_on_submit=True):
-                c1, c2 = st.columns(2)
+                c1, c2, c3 = st.columns(3)
                 insp_date = c1.date_input("ஆய்வு தேதி (Date)", value=date.today())
-                insp_type = c2.selectbox(
+                time_from = c2.time_input("நேரம் - ஆரம்பம் (Time From)", value=datetime.now().time())
+                time_to = c3.time_input("நேரம் - முடிவு (Time To)", value=datetime.now().time())
+
+                insp_type = st.selectbox(
                     "ஆய்வு வகை (Type)",
                     [
                         "Statutory",
@@ -305,7 +305,8 @@ with tab2:
                         "Change of Technical Staff",
                         "Change in Constitution",
                         "Minor Changes",
-                        "Change of Premises"
+                        "Change of Premises",
+                        "Surrender"
                     ]
                 )
 
@@ -328,24 +329,28 @@ with tab2:
                     sample_no = st.text_input("Sample Number", placeholder="Enter Sample No. (if drawn)")
 
                 st.markdown("---")
-                c3, c4 = st.columns(2)
-                status = c3.selectbox(
+                c4, c5 = st.columns(2)
+                status = c4.selectbox(
                     "நடவடிக்கை / நிலை (Status)",
                     ["Satisfactory", "Verbal Warning", "Stop Sale / Seizure", "Case Initiated"]
                 )
-                follow_up = c4.date_input("மறு ஆய்வு தேதி (Follow-Up - Optional)", value=None)
+                follow_up = c5.date_input("மறு ஆய்வு தேதி (Follow-Up - Optional)", value=None)
 
                 remarks = st.text_area("விரிவான குறிப்புகள் (Remarks)", height=120)
 
                 if st.form_submit_button("✅ Save to Google Sheet", type="primary"):
                     log_id = f"INSP-{datetime.now().strftime('%Y%m%d%H%M%S')}"
                     insp_date_str = insp_date.strftime("%Y-%m-%d")
+                    time_from_str = time_from.strftime("%I:%M %p")
+                    time_to_str = time_to.strftime("%I:%M %p")
                     h1_date_str = h1_filled_date.strftime("%Y-%m-%d") if h1_filled_date else ""
                     follow_up_str = follow_up.strftime("%Y-%m-%d") if follow_up else ""
 
                     new_row = [
                         log_id,
                         insp_date_str,
+                        time_from_str,
+                        time_to_str,
                         shop_row["S.NO"],
                         shop_row["firm_name"],
                         shop_row["business_licence_type"],
