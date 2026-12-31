@@ -17,7 +17,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed"
 )
 
-# உங்கள் Google Sheet ID
+# Google Sheet ID
 DEFAULT_SHEET_ID = "1RYYZZjta9aoCUNDuwztj7HODVLHEm0628KK2Iv-KETQ"
 
 # --- Navy Blue Styling & Hide Sidebar ---
@@ -89,7 +89,7 @@ def get_gspread_client():
     elif "gcp_service_account" in st.secrets:
         creds = Credentials.from_service_account_info(dict(st.secrets["gcp_service_account"]), scopes=SCOPES)
     else:
-        raise FileNotFoundError("Secrets அல்லது `service_account.json` கிடைக்கவில்லை.")
+        raise FileNotFoundError("Streamlit Secrets or `service_account.json` not found.")
     return gspread.authorize(creds)
 
 def get_workbook():
@@ -207,7 +207,7 @@ def generate_fortnightly_docx(start_dt, end_dt, inspector_name, range_name, logs
             sno_key = str(r["S.NO"]).strip()
             addr_map[sno_key] = f"{r['address']} - {r['pin_code']}".strip(" -")
 
-    # Table Setup (7 Columns matching your format)
+    # Table Setup (7 Columns)
     headers = [
         "S.No", "Date", "TIME", "Name and address of\nthe firm",
         "Retail/\nwholesale", "purpose", "Remarks"
@@ -236,7 +236,9 @@ def generate_fortnightly_docx(start_dt, end_dt, inspector_name, range_name, logs
         day_logs = logs_df[logs_df["Inspection_Date"] == curr_str] if not logs_df.empty else pd.DataFrame()
 
         if not day_logs.empty:
-            for _, log in day_logs.iterrows():
+            start_row_idx = len(table.rows)
+
+            for row_i, (_, log) in enumerate(day_logs.iterrows()):
                 row_cells = table.add_row().cells
                 t_from = str(log.get("Time_From", "")).strip()
                 t_to = str(log.get("Time_To", "")).strip()
@@ -248,7 +250,7 @@ def generate_fortnightly_docx(start_dt, end_dt, inspector_name, range_name, logs
 
                 row_values = [
                     str(serial_no),
-                    disp_date,
+                    disp_date if row_i == 0 else "",
                     time_str,
                     firm_display,
                     str(log.get("business_licence_type", "")),
@@ -262,8 +264,12 @@ def generate_fortnightly_docx(start_dt, end_dt, inspector_name, range_name, logs
                             r.font.name = "Times New Roman"
                             r.font.size = Pt(10)
                 serial_no += 1
+
+            # Merge Date column vertically if multiple inspections occurred on the same day
+            if len(day_logs) > 1:
+                end_row_idx = len(table.rows) - 1
+                table.cell(start_row_idx, 1).merge(table.cell(end_row_idx, 1))
         else:
-            # Auto-mark Saturday / Sunday Holiday; leave weekdays blank for manual edit if needed
             weekday = curr_dt.weekday()
             if weekday == 5:
                 note = "Saturday Holiday"
@@ -314,10 +320,10 @@ with col_h2:
 try:
     shops_df, logs_df = load_data()
 except Exception as e:
-    st.error(f"Google Sheet இணைப்பில் பிழை: {e}")
+    st.error(f"Google Sheet connection error: {e}")
     st.stop()
 
-# --- Top Desktop Navigation Tabs ---
+# --- Top Navigation Tabs ---
 tab1, tab2, tab3, tab4, tab5 = st.tabs([
     "📊 Dashboard",
     "📝 New Inspection",
@@ -339,14 +345,14 @@ with tab1:
     today_count = len(logs_df[logs_df["Inspection_Date"] == today_str])
 
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric("மொத்த கடைகள் (Total Firms)", total_shops)
-    c2.metric("இன்றைய ஆய்வுகள் (Today)", today_count)
-    c3.metric("முடிந்த கடைகள் (Inspected)", inspected_shops)
-    c4.metric("நிலுவையில் உள்ளவை (Pending)", pending_shops)
+    c1.metric("Total Firms", total_shops)
+    c2.metric("Today's Inspections", today_count)
+    c3.metric("Inspected Firms", inspected_shops)
+    c4.metric("Pending Firms", pending_shops)
 
     st.write("")
 
-    # --- Follow-Up கணக்கீடு ---
+    # --- Follow-Up Calculation ---
     if not logs_df.empty:
         fu_df = logs_df[logs_df["Follow_Up_Date"].str.strip() != ""].copy()
         today_fu = fu_df[fu_df["Follow_Up_Date"] == today_str]
@@ -359,31 +365,31 @@ with tab1:
 
     fu_cols = ["Follow_Up_Date", "firm_name", "pin_code", "Status", "Remarks"]
 
-    # --- Follow-Up அட்டவணை (கிளிக் செய்தால் மட்டும் திறக்கும்) ---
-    with st.expander(f"📅 Follow-Up அட்டவணை — இன்று / நாளை / நாளை மறுநாள் ({total_fu_count})", expanded=False):
+    # --- Follow-Up Schedule (Click to Expand) ---
+    with st.expander(f"📅 Follow-Up Schedule — Today / Tomorrow / Day After Tomorrow ({total_fu_count})", expanded=False):
         if total_fu_count == 0:
-            st.info("இன்று, நாளை மற்றும் நாளை மறுநாள் Follow-Up கடைகள் எதுவும் இல்லை.")
+            st.info("No follow-up inspections scheduled for today, tomorrow, or the day after tomorrow.")
         else:
             if not today_fu.empty:
-                st.warning(f"🔔 இன்று ({today_str}) போக வேண்டிய கடைகள்: {len(today_fu)}")
+                st.warning(f"🔔 Due Today ({today_str}): {len(today_fu)} firm(s)")
                 st.dataframe(today_fu[fu_cols], use_container_width=True, hide_index=True)
 
             if not tomorrow_fu.empty:
-                st.info(f"📌 நாளை ({tomorrow_str}) போக வேண்டிய கடைகள்: {len(tomorrow_fu)}")
+                st.info(f"📌 Due Tomorrow ({tomorrow_str}): {len(tomorrow_fu)} firm(s)")
                 st.dataframe(tomorrow_fu[fu_cols], use_container_width=True, hide_index=True)
 
             if not day_after_fu.empty:
-                st.success(f"🗓️ நாளை மறுநாள் ({day_after_str}) போக வேண்டிய கடைகள்: {len(day_after_fu)}")
+                st.success(f"🗓️ Due Day After Tomorrow ({day_after_str}): {len(day_after_fu)} firm(s)")
                 st.dataframe(day_after_fu[fu_cols], use_container_width=True, hide_index=True)
 
 # ==========================================
 # TAB 2: NEW INSPECTION ENTRY
 # ==========================================
 with tab2:
-    st.subheader("புதிய ஆய்வுப் பதிவு (Log Daily Inspection)")
+    st.subheader("Log Daily Inspection")
 
     if shops_df.empty:
-        st.warning("Google Sheet-ல் கடைகளின் விவரம் இல்லை.")
+        st.warning("No firms found in the Google Sheet.")
     else:
         f1, f2, f3 = st.columns([1, 1, 2])
         pins = ["All Pin Codes"] + sorted([p for p in shops_df["pin_code"].unique().tolist() if p.strip() != ""])
@@ -399,13 +405,13 @@ with tab2:
             filtered = filtered[filtered["business_licence_type"] == sel_type]
 
         if filtered.empty:
-            st.warning("இந்த வடிகட்டியில் கடைகள் இல்லை.")
+            st.warning("No firms match the selected filters.")
         else:
             shop_options = filtered.apply(
                 lambda r: f"{r['S.NO']} | {r['firm_name']} ({r['pin_code']})", axis=1
             ).tolist()
 
-            selected_label = f3.selectbox("கடையைத் தேர்ந்தெடுக்கவும் (Select Firm)", shop_options)
+            selected_label = f3.selectbox("Select Firm", shop_options)
             selected_sno = selected_label.split(" | ")[0]
             shop_row = filtered[filtered["S.NO"] == selected_sno].iloc[0]
             lic_summary = format_licenses(shop_row)
@@ -420,12 +426,12 @@ with tab2:
 
             with st.form("inspection_form", clear_on_submit=True):
                 c1, c2, c3 = st.columns(3)
-                insp_date = c1.date_input("ஆய்வு தேதி (Date)", value=date.today())
-                time_from = c2.time_input("நேரம் - ஆரம்பம் (Time From)", value=datetime.now().time())
-                time_to = c3.time_input("நேரம் - முடிவு (Time To)", value=datetime.now().time())
+                insp_date = c1.date_input("Inspection Date", value=date.today())
+                time_from = c2.time_input("Time From", value=datetime.now().time())
+                time_to = c3.time_input("Time To", value=datetime.now().time())
 
                 insp_type = st.selectbox(
-                    "ஆய்வு வகை (Type)",
+                    "Inspection Type",
                     [
                         "Statutory",
                         "Statutory and Sampling",
@@ -442,7 +448,7 @@ with tab2:
                     ]
                 )
 
-                st.markdown("**அடிப்படை சரிபார்ப்புப் பட்டியல் (Checklist)**")
+                st.markdown("**Inspection Checklist**")
 
                 pharmacist_ok = st.checkbox("Pharmacist or Competent Person Present", value=True)
 
@@ -463,12 +469,12 @@ with tab2:
                 st.markdown("---")
                 c4, c5 = st.columns(2)
                 status = c4.selectbox(
-                    "நடவடிக்கை / நிலை (Status)",
+                    "Action / Status",
                     ["Satisfactory", "Verbal Warning", "Stop Sale / Seizure", "Case Initiated"]
                 )
-                follow_up = c5.date_input("மறு ஆய்வு தேதி (Follow-Up - Optional)", value=None)
+                follow_up = c5.date_input("Follow-Up Date (Optional)", value=None)
 
-                remarks = st.text_area("விரிவான குறிப்புகள் (Remarks)", height=120)
+                remarks = st.text_area("Remarks", height=120)
 
                 if st.form_submit_button("✅ Save to Google Sheet", type="primary"):
                     log_id = f"INSP-{datetime.now().strftime('%Y%m%d%H%M%S')}"
@@ -499,36 +505,36 @@ with tab2:
                         follow_up_str
                     ]
 
-                    with st.spinner("Google Sheet-ல் சேமிக்கப்படுகிறது..."):
+                    with st.spinner("Saving to Google Sheet..."):
                         save_inspection_to_sheet(new_row)
-                    st.success(f"பதிவு Google Sheet-ல் சேமிக்கப்பட்டது! (Log ID: {log_id})")
+                    st.success(f"Inspection saved to Google Sheet! (Log ID: {log_id})")
                     st.rerun()
 
 # ==========================================
 # TAB 3: PENDING SHOPS
 # ==========================================
 with tab3:
-    st.subheader("இன்னும் ஆய்வு செய்யப்படாத கடைகள் (Pending Shops)")
+    st.subheader("Pending Shops (Not Yet Inspected)")
     pending_df = shops_df[shops_df["Last_Inspected_Date"].str.strip() == ""]
 
     p1, p2 = st.columns(2)
-    pin_f = p1.multiselect("Pin Code வடிகட்டி", sorted([p for p in pending_df["pin_code"].unique() if p.strip()]))
-    type_f = p2.multiselect("Licence Type வடிகட்டி", sorted([t for t in pending_df["business_licence_type"].unique() if t.strip()]))
+    pin_f = p1.multiselect("Filter by Pin Code", sorted([p for p in pending_df["pin_code"].unique() if p.strip()]))
+    type_f = p2.multiselect("Filter by Licence Type", sorted([t for t in pending_df["business_licence_type"].unique() if t.strip()]))
 
     if pin_f:
         pending_df = pending_df[pending_df["pin_code"].isin(pin_f)]
     if type_f:
         pending_df = pending_df[pending_df["business_licence_type"].isin(type_f)]
 
-    st.write(f"மொத்த நிலுவைக் கடைகள்: **{len(pending_df)}**")
+    st.write(f"Total Pending Firms: **{len(pending_df)}**")
     st.dataframe(pending_df[SHOP_COLS], use_container_width=True, hide_index=True)
 
 # ==========================================
 # TAB 4: HISTORY & REPORTS
 # ==========================================
 with tab4:
-    # --- 1. Fortnightly Diary (15 Days Word Report) ---
-    with st.expander("📄 Fortnightly Diary Report (15 நாட்களுக்கு ஒருமுறை Word டவுன்லோட்)", expanded=True):
+    # --- 1. Fortnightly Diary (15-Day Word Report) ---
+    with st.expander("📄 Fortnightly Diary Report (15-Day Word Download)", expanded=True):
         today_d = date.today()
         default_start = today_d.replace(day=1) if today_d.day <= 15 else today_d.replace(day=16)
         default_end = today_d.replace(day=15) if today_d.day <= 15 else today_d
@@ -549,17 +555,17 @@ with tab4:
                 type="primary"
             )
         else:
-            st.error("From Date என்பது To Date-ஐ விட முன்னதாக இருக்க வேண்டும்.")
+            st.error("'From Date' must be on or before 'To Date'.")
 
     st.markdown("---")
-    st.subheader("ஆய்வு வரலாறு & ரிப்போர்ட் (History & Download)")
+    st.subheader("Inspection History & Reports")
 
     if logs_df.empty:
-        st.info("பதிவுகள் எதுவும் இல்லை.")
+        st.info("No inspection records found.")
     else:
         h1, h2 = st.columns([2, 1])
-        search = h1.text_input("Firm Name / License / Pin Code / Sample No தேடு")
-        status_f = h2.multiselect("Status வடிகட்டி", sorted(logs_df["Status"].unique().tolist()))
+        search = h1.text_input("Search by Firm Name / License / Pin Code / Sample No")
+        status_f = h2.multiselect("Filter by Status", sorted(logs_df["Status"].unique().tolist()))
 
         filtered_logs = logs_df.copy()
         if search:
@@ -585,28 +591,28 @@ with tab4:
 
         # --- 2. Delete Wrong / Duplicate Inspection Entry ---
         st.markdown("---")
-        with st.expander("🗑️ தவறான / Double Entry-யை நீக்க (Delete Inspection Entry)", expanded=False):
+        with st.expander("🗑️ Delete Wrong / Duplicate Inspection Entry", expanded=False):
             del_options = logs_df.iloc[::-1].apply(
                 lambda r: f"{r['Log_ID']} | {r['Inspection_Date']} | {r['firm_name']} ({r['Time_From']} - {r['Time_To']})",
                 axis=1
             ).tolist()
 
-            selected_del = st.selectbox("நீக்க வேண்டிய பதிவைத் தேர்ந்தெடுக்கவும்:", del_options)
+            selected_del = st.selectbox("Select entry to delete:", del_options)
             if st.button("🗑️ Delete Selected Entry from Google Sheet", type="secondary"):
                 del_log_id = selected_del.split(" | ")[0]
-                with st.spinner("Google Sheet-லிருந்து நீக்கப்படுகிறது..."):
+                with st.spinner("Deleting from Google Sheet..."):
                     ok = delete_inspection_from_sheet(del_log_id)
                 if ok:
-                    st.success(f"பதிவு ({del_log_id}) Google Sheet-லிருந்து நீக்கப்பட்டது!")
+                    st.success(f"Entry ({del_log_id}) deleted from Google Sheet!")
                     st.rerun()
                 else:
-                    st.error("அந்தப் பதிவைக் கண்டுபிடிக்க முடியவில்லை.")
+                    st.error("Could not find the selected entry.")
 
 # ==========================================
 # TAB 5: ADD NEW SHOP
 # ==========================================
 with tab5:
-    st.subheader("புதிய கடை சேர்க்க (Add Firm to Google Sheet)")
+    st.subheader("Add New Firm to Google Sheet")
     next_sno = str(len(shops_df) + 1)
 
     with st.form("add_shop_form", clear_on_submit=True):
@@ -644,9 +650,9 @@ with tab5:
                     ret_exp.strftime("%Y-%m-%d") if ret_exp else "",
                     lic_type
                 ]
-                with st.spinner("Google Sheet-ல் சேர்க்கப்படுகிறது..."):
+                with st.spinner("Adding firm to Google Sheet..."):
                     add_shop_to_sheet(new_shop_row)
-                st.success(f"{firm_name} (S.NO: {sno}) Google Sheet-ல் வெற்றிகரமாகச் சேர்க்கப்பட்டது!")
+                st.success(f"{firm_name} (S.NO: {sno}) added to Google Sheet successfully!")
                 st.rerun()
             else:
-                st.error("S.NO, Firm Name, மற்றும் Address கட்டாயம்.")
+                st.error("S.NO, Firm Name, and Address are required.")
