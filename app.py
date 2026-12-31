@@ -206,40 +206,45 @@ with tab1:
     c3.metric("முடிந்த கடைகள் (Inspected)", inspected_shops)
     c4.metric("நிலுவையில் உள்ளவை (Pending)", pending_shops)
 
-    st.markdown("---")
-    st.subheader("📅 Follow-Up அட்டவணை (Today, Tomorrow & Day After Tomorrow)")
+    st.write("")
 
+    # --- Follow-Up கணக்கீடு ---
     if not logs_df.empty:
         fu_df = logs_df[logs_df["Follow_Up_Date"].str.strip() != ""].copy()
-        fu_cols = ["Follow_Up_Date", "firm_name", "pin_code", "Status", "Remarks"]
-
         today_fu = fu_df[fu_df["Follow_Up_Date"] == today_str]
         tomorrow_fu = fu_df[fu_df["Follow_Up_Date"] == tomorrow_str]
         day_after_fu = fu_df[fu_df["Follow_Up_Date"] == day_after_str]
+        total_fu_count = len(today_fu) + len(tomorrow_fu) + len(day_after_fu)
+    else:
+        today_fu = tomorrow_fu = day_after_fu = pd.DataFrame()
+        total_fu_count = 0
 
-        if not today_fu.empty:
-            st.warning(f"🔔 இன்று ({today_str}) போக வேண்டிய கடைகள்: {len(today_fu)}")
-            st.dataframe(today_fu[fu_cols], use_container_width=True, hide_index=True)
+    fu_cols = ["Follow_Up_Date", "firm_name", "pin_code", "Status", "Remarks"]
 
-        if not tomorrow_fu.empty:
-            st.info(f"📌 நாளை ({tomorrow_str}) போக வேண்டிய கடைகள்: {len(tomorrow_fu)}")
-            st.dataframe(tomorrow_fu[fu_cols], use_container_width=True, hide_index=True)
-
-        if not day_after_fu.empty:
-            st.success(f"🗓️ நாளை மறுநாள் ({day_after_str}) போக வேண்டிய கடைகள்: {len(day_after_fu)}")
-            st.dataframe(day_after_fu[fu_cols], use_container_width=True, hide_index=True)
-
-        if today_fu.empty and tomorrow_fu.empty and day_after_fu.empty:
+    # --- பாக்ஸ் 1: Follow-Up அட்டவணை (கிளிக் செய்தால் மட்டும் திறக்கும்) ---
+    with st.expander(f"📅 Follow-Up அட்டவணை — இன்று / நாளை / நாளை மறுநாள் ({total_fu_count})", expanded=False):
+        if total_fu_count == 0:
             st.info("இன்று, நாளை மற்றும் நாளை மறுநாள் Follow-Up கடைகள் எதுவும் இல்லை.")
-    else:
-        st.info("இன்று, நாளை மற்றும் நாளை மறுநாள் Follow-Up கடைகள் எதுவும் இல்லை.")
+        else:
+            if not today_fu.empty:
+                st.warning(f"🔔 இன்று ({today_str}) போக வேண்டிய கடைகள்: {len(today_fu)}")
+                st.dataframe(today_fu[fu_cols], use_container_width=True, hide_index=True)
 
-    st.markdown("---")
-    st.subheader("சமீபத்திய ஆய்வுகள் (Recent Inspections)")
-    if not logs_df.empty:
-        st.dataframe(logs_df.tail(15).iloc[::-1], use_container_width=True, hide_index=True)
-    else:
-        st.info("இன்னும் எந்த ஆய்வும் பதிவு செய்யப்படவில்லை.")
+            if not tomorrow_fu.empty:
+                st.info(f"📌 நாளை ({tomorrow_str}) போக வேண்டிய கடைகள்: {len(tomorrow_fu)}")
+                st.dataframe(tomorrow_fu[fu_cols], use_container_width=True, hide_index=True)
+
+            if not day_after_fu.empty:
+                st.success(f"🗓️ நாளை மறுநாள் ({day_after_str}) போக வேண்டிய கடைகள்: {len(day_after_fu)}")
+                st.dataframe(day_after_fu[fu_cols], use_container_width=True, hide_index=True)
+
+    # --- பாக்ஸ் 2: சமீபத்திய ஆய்வுகள் (கிளிக் செய்தால் மட்டும் திறக்கும்) ---
+    recent_count = min(len(logs_df), 15)
+    with st.expander(f"📋 சமீபத்திய ஆய்வுகள் — Recent Inspections ({recent_count})", expanded=False):
+        if not logs_df.empty:
+            st.dataframe(logs_df.tail(15).iloc[::-1], use_container_width=True, hide_index=True)
+        else:
+            st.info("இன்னும் எந்த ஆய்வும் பதிவு செய்யப்படவில்லை.")
 
 
 # ==========================================
