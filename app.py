@@ -202,11 +202,34 @@ with tab1:
     c3.metric("முடிந்த கடைகள் (Inspected)", inspected_shops)
     c4.metric("நிலுவையில் உள்ளவை (Pending)", pending_shops)
 
+    # --- Follow-Up Alerts ---
+    if not logs_df.empty:
+        fu_df = logs_df[logs_df["Follow_Up_Date"].str.strip() != ""].copy()
+        today_fu = fu_df[fu_df["Follow_Up_Date"] == today_str]
+        overdue_fu = fu_df[fu_df["Follow_Up_Date"] < today_str]
+
+        if not today_fu.empty:
+            st.warning(f"🔔 இன்றைய Follow-Up கடைகள்: **{len(today_fu)}**")
+            st.dataframe(
+                today_fu[["Follow_Up_Date", "firm_name", "pin_code", "Status", "Remarks"]],
+                use_container_width=True,
+                hide_index=True
+            )
+
+        if not overdue_fu.empty:
+            st.error(f"⚠️ தவறிய (Overdue) Follow-Up கடைகள்: **{len(overdue_fu)}**")
+            st.dataframe(
+                overdue_fu[["Follow_Up_Date", "firm_name", "pin_code", "Status", "Remarks"]],
+                use_container_width=True,
+                hide_index=True
+            )
+
     st.subheader("சமீபத்திய ஆய்வுகள் (Recent Inspections)")
     if not logs_df.empty:
         st.dataframe(logs_df.tail(15).iloc[::-1], use_container_width=True, hide_index=True)
     else:
         st.info("இன்னும் எந்த ஆய்வும் பதிவு செய்யப்படவில்லை.")
+
 
 # ==========================================
 # TAB 2: NEW INSPECTION ENTRY
