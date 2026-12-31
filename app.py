@@ -69,9 +69,11 @@ SHOP_COLS = [
 
 LOG_COLS = [
     "Log_ID", "Inspection_Date", "S.NO", "firm_name", "business_licence_type",
-    "pin_code", "Licenses", "Inspection_Type", "Pharmacist_Present",
-    "License_Valid", "Schedule_H_H1_OK", "Cold_Storage_OK",
-    "No_Expired_Drugs", "Status", "Remarks", "Follow_Up_Date"
+    "pin_code", "Licenses", "Inspection_Type",
+    "Pharmacist_or_Competent_Person_Present",
+    "Schedule_H1_Register_OK", "H1_Register_Filled_Upto",
+    "Sample_Drawn", "Sample_Number",
+    "Status", "Remarks", "Follow_Up_Date"
 ]
 
 # --- Google Sheets Connection ---
@@ -251,22 +253,46 @@ with tab2:
             with st.form("inspection_form", clear_on_submit=True):
                 c1, c2 = st.columns(2)
                 insp_date = c1.date_input("ஆய்வு தேதி (Date)", value=date.today())
-                insp_type = c2.selectbox("ஆய்வு வகை (Type)", ["Routine", "Surprise", "Complaint-Based", "Follow-Up"])
+                insp_type = c2.selectbox(
+                    "ஆய்வு வகை (Type)",
+                    [
+                        "Statutory",
+                        "Statutory and Sampling",
+                        "Complaint",
+                        "Suspension of License",
+                        "Cancellation of License",
+                        "Sampling",
+                        "Grant",
+                        "Change of Technical Staff",
+                        "Change in Constitution",
+                        "Minor Changes",
+                        "Change of Premises"
+                    ]
+                )
 
                 st.markdown("**அடிப்படை சரிபார்ப்புப் பட்டியல் (Checklist)**")
-                k1, k2, k3 = st.columns(3)
-                pharmacist_ok = k1.checkbox("Pharmacist Present", value=True)
-                license_ok = k2.checkbox("Valid License Displayed", value=True)
-                schedule_ok = k3.checkbox("Schedule H / H1 Register OK", value=True)
 
-                k4, k5 = st.columns(2)
-                cold_ok = k4.checkbox("Cold Storage / Fridge Temp OK", value=True)
-                no_expired = k5.checkbox("No Expired Drugs Found", value=True)
+                pharmacist_ok = st.checkbox("Pharmacist or Competent Person Present", value=True)
 
+                chk_h1_col1, chk_h1_col2 = st.columns([1, 1])
+                with chk_h1_col1:
+                    st.write("")
+                    schedule_h1_ok = st.checkbox("Schedule H1 Register OK", value=True)
+                with chk_h1_col2:
+                    h1_filled_date = st.date_input("H1 Register Filled Up To (Date)", value=None)
+
+                chk_s_col1, chk_s_col2 = st.columns([1, 1])
+                with chk_s_col1:
+                    st.write("")
+                    sample_drawn = st.checkbox("Sample Drawn", value=False)
+                with chk_s_col2:
+                    sample_no = st.text_input("Sample Number", placeholder="Enter Sample No. (if drawn)")
+
+                st.markdown("---")
                 c3, c4 = st.columns(2)
                 status = c3.selectbox(
                     "நடவடிக்கை / நிலை (Status)",
-                    ["Satisfactory", "Verbal Warning", "Show Cause Notice", "Sample Drawn", "Stop Sale / Seizure"]
+                    ["Satisfactory", "Verbal Warning", "Stop Sale / Seizure", "Case Initiated"]
                 )
                 follow_up = c4.date_input("மறு ஆய்வு தேதி (Follow-Up - Optional)", value=None)
 
@@ -275,6 +301,7 @@ with tab2:
                 if st.form_submit_button("✅ Save to Google Sheet", type="primary"):
                     log_id = f"INSP-{datetime.now().strftime('%Y%m%d%H%M%S')}"
                     insp_date_str = insp_date.strftime("%Y-%m-%d")
+                    h1_date_str = h1_filled_date.strftime("%Y-%m-%d") if h1_filled_date else ""
                     follow_up_str = follow_up.strftime("%Y-%m-%d") if follow_up else ""
 
                     new_row = [
@@ -287,10 +314,10 @@ with tab2:
                         lic_summary,
                         insp_type,
                         "Yes" if pharmacist_ok else "No",
-                        "Yes" if license_ok else "No",
-                        "Yes" if schedule_ok else "No",
-                        "Yes" if cold_ok else "No",
-                        "Yes" if no_expired else "No",
+                        "Yes" if schedule_h1_ok else "No",
+                        h1_date_str,
+                        "Yes" if sample_drawn else "No",
+                        sample_no.strip(),
                         status,
                         remarks.strip(),
                         follow_up_str
@@ -329,7 +356,7 @@ with tab4:
         st.info("பதிவுகள் எதுவும் இல்லை.")
     else:
         h1, h2 = st.columns([2, 1])
-        search = h1.text_input("Firm Name / License / Pin Code தேடு")
+        search = h1.text_input("Firm Name / License / Pin Code / Sample No தேடு")
         status_f = h2.multiselect("Status வடிகட்டி", sorted(logs_df["Status"].unique().tolist()))
 
         filtered_logs = logs_df.copy()
@@ -337,7 +364,8 @@ with tab4:
             mask = (
                 filtered_logs["firm_name"].str.contains(search, case=False) |
                 filtered_logs["Licenses"].str.contains(search, case=False) |
-                filtered_logs["pin_code"].str.contains(search, case=False)
+                filtered_logs["pin_code"].str.contains(search, case=False) |
+                filtered_logs["Sample_Number"].str.contains(search, case=False)
             )
             filtered_logs = filtered_logs[mask]
         if status_f:
