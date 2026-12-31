@@ -425,10 +425,26 @@ with tab2:
             )
 
             with st.form("inspection_form", clear_on_submit=True):
-                c1, c2, c3 = st.columns(3)
-                insp_date = c1.date_input("Inspection Date", value=date.today())
-                time_from = c2.time_input("Time From", value=datetime.now().time())
-                time_to = c3.time_input("Time To", value=datetime.now().time())
+                insp_date = st.date_input("Inspection Date", value=date.today())
+
+                hours = [f"{h:02d}" for h in range(1, 13)]
+                minutes = [f"{m:02d}" for m in range(0, 60)]
+                ampm_opts = ["AM", "PM"]
+
+                t_col1, t_col2 = st.columns(2)
+                with t_col1:
+                    st.markdown("**Time From**")
+                    tf1, tf2, tf3 = st.columns(3)
+                    tf_hr = tf1.selectbox("Hour", hours, index=9, key="tf_hr")
+                    tf_min = tf2.selectbox("Min", minutes, index=0, key="tf_min")
+                    tf_ap = tf3.selectbox("AM/PM", ampm_opts, index=0, key="tf_ap")
+
+                with t_col2:
+                    st.markdown("**Time To**")
+                    tt1, tt2, tt3 = st.columns(3)
+                    tt_hr = tt1.selectbox("Hour", hours, index=10, key="tt_hr")
+                    tt_min = tt2.selectbox("Min", minutes, index=0, key="tt_min")
+                    tt_ap = tt3.selectbox("AM/PM", ampm_opts, index=0, key="tt_ap")
 
                 insp_type = st.selectbox(
                     "Inspection Type",
@@ -479,8 +495,8 @@ with tab2:
                 if st.form_submit_button("✅ Save to Google Sheet", type="primary"):
                     log_id = f"INSP-{datetime.now().strftime('%Y%m%d%H%M%S')}"
                     insp_date_str = insp_date.strftime("%Y-%m-%d")
-                    time_from_str = time_from.strftime("%I:%M %p")
-                    time_to_str = time_to.strftime("%I:%M %p")
+                    time_from_str = f"{tf_hr}:{tf_min} {tf_ap}"
+                    time_to_str = f"{tt_hr}:{tt_min} {tt_ap}"
                     h1_date_str = h1_filled_date.strftime("%Y-%m-%d") if h1_filled_date else ""
                     follow_up_str = follow_up.strftime("%Y-%m-%d") if follow_up else ""
 
