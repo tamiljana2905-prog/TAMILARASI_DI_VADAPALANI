@@ -3,6 +3,11 @@ import pandas as pd
 import gspread
 from google.oauth2.service_account import Credentials
 from datetime import date, datetime, timedelta
+from io import BytesIO
+from docx import Document
+from docx.shared import Pt, Inches
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.enum.table import WD_TABLE_ALIGNMENT
 import os
 
 st.set_page_config(
@@ -141,6 +146,16 @@ def save_inspection_to_sheet(log_row):
     logs_ws.append_row(log_row, value_input_option="USER_ENTERED")
     st.cache_data.clear()
 
+def delete_inspection_from_sheet(log_id):
+    wb = get_workbook()
+    logs_ws = wb.worksheet("Inspection_Logs")
+    cell = logs_ws.find(log_id)
+    if cell:
+        logs_ws.delete_rows(cell.row)
+        st.cache_data.clear()
+        return True
+    return False
+
 def add_shop_to_sheet(shop_row):
     wb = get_workbook()
     shops_ws = wb.get_worksheet(0)
@@ -154,6 +169,131 @@ def format_licenses(row):
     if str(row["form20b_license"]).strip(): lics.append(f"20B: {row['form20b_license']}")
     if str(row["form21b_license"]).strip(): lics.append(f"21B: {row['form21b_license']}")
     return " | ".join(lics) if lics else "N/A"
+
+# --- Fortnightly Diary Word (.docx) Generator ---
+def generate_fortnightly_docx(start_dt, end_dt, inspector_name, range_name, logs_df, shops_df):
+    doc = Document()
+
+    # Page Margins
+    for section in doc.sections:
+        section.top_margin = Inches(0.6)
+        section.bottom_margin = Inches(0.6)
+        section.left_margin = Inches(0.5)
+        section.right_margin = Inches(0.5)
+
+    # Default Font: Times New Roman
+    style = doc.styles["Normal"]
+    style.font.name = "Times New Roman"
+    style.font.size = Pt(11)
+
+    # Title
+    p_start = f"{start_dt.day}.{start_dt.month}.{start_dt.year}"
+    p_end = f"{end_dt.day}.{end_dt.month}.{end_dt.year}"
+    title_text = (
+        f"Fortnightly Diary of {inspector_name}, Drugs Inspector, "
+        f"{range_name} for the Period from {p_start} to {p_end}."
+    )
+    heading = doc.add_paragraph()
+    heading.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    run = heading.add_run(title_text)
+    run.bold = True
+    run.font.size = Pt(12)
+    run.font.name = "Times New Roman"
+
+    # Build Address Lookup from Master Sheet
+    addr_map = {}
+    if not shops_df.empty:
+        for _, r in shops_df.iterrows():
+            sno_key = str(r["S.NO"]).strip()
+            addr_map[sno_key] = f"{r['address']} - {r['pin_code']}".strip(" -")
+
+    # Table Setup (7 Columns matching your format)
+    headers = [
+        "S.No", "Date", "TIME", "Name and address of\nthe firm",
+        "Retail/\nwholesale", "purpose", "Remarks"
+    ]
+    table = doc.add_table(rows=1, cols=7)
+    table.style = "Table Grid"
+    table.alignment = WD_TABLE_ALIGNMENT.CENTER
+
+    hdr_cells = table.rows[0].cells
+    for idx, text in enumerate(headers):
+        hdr_cells[idx].text = text
+        for p in hdr_cells[idx].paragraphs:
+            p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            for r in p.runs:
+                r.bold = True
+                r.font.name = "Times New Roman"
+                r.font.size = Pt(10.5)
+
+    # Populate Rows Day by Day
+    curr_dt = start_dt
+    serial_no = 1
+    while curr_dt <= end_dt:
+        curr_str = curr_dt.strftime("%Y-%m-%d")
+        disp_date = f"{curr_dt.day}.{curr_dt.month}.{curr_dt.strftime('%y')}"
+
+        day_logs = logs_df[logs_df["Inspection_Date"] == curr_str] if not logs_df.empty else pd.DataFrame()
+
+        if not day_logs.empty:
+            for _, log in day_logs.iterrows():
+                row_cells = table.add_row().cells
+                t_from = str(log.get("Time_From", "")).strip()
+                t_to = str(log.get("Time_To", "")).strip()
+                time_str = f"{t_from} -\n{t_to}" if (t_from or t_to) else ""
+
+                sno_key = str(log.get("S.NO", "")).strip()
+                full_addr = addr_map.get(sno_key, str(log.get("pin_code", "")))
+                firm_display = f"{log['firm_name']},\n{full_addr}" if full_addr else str(log["firm_name"])
+
+                row_values = [
+                    str(serial_no),
+                    disp_date,
+                    time_str,
+                    firm_display,
+                    str(log.get("business_licence_type", "")),
+                    str(log.get("Inspection_Type", "")),
+                    str(log.get("Remarks", ""))
+                ]
+                for idx, val in enumerate(row_values):
+                    row_cells[idx].text = val
+                    for p in row_cells[idx].paragraphs:
+                        for r in p.runs:
+                            r.font.name = "Times New Roman"
+                            r.font.size = Pt(10)
+                serial_no += 1
+        else:
+            # Auto-mark Saturday / Sunday Holiday; leave weekdays blank for manual edit if needed
+            weekday = curr_dt.weekday()
+            if weekday == 5:
+                note = "Saturday Holiday"
+            elif weekday == 6:
+                note = "Sunday Holiday"
+            else:
+                note = ""
+
+            row_cells = table.add_row().cells
+            row_values = [str(serial_no), disp_date, "", note, "", "", ""]
+            for idx, val in enumerate(row_values):
+                row_cells[idx].text = val
+                for p in row_cells[idx].paragraphs:
+                    for r in p.runs:
+                        r.font.name = "Times New Roman"
+                        r.font.size = Pt(10)
+            serial_no += 1
+
+        curr_dt += timedelta(days=1)
+
+    # Set Column Widths
+    col_widths = [Inches(0.45), Inches(0.8), Inches(0.95), Inches(2.2), Inches(0.85), Inches(1.0), Inches(1.25)]
+    for row in table.rows:
+        for idx, width in enumerate(col_widths):
+            row.cells[idx].width = width
+
+    buf = BytesIO()
+    doc.save(buf)
+    buf.seek(0)
+    return buf
 
 # --- Header ---
 col_h1, col_h2 = st.columns([5, 1])
@@ -219,7 +359,7 @@ with tab1:
 
     fu_cols = ["Follow_Up_Date", "firm_name", "pin_code", "Status", "Remarks"]
 
-    # --- பாக்ஸ் 1: Follow-Up அட்டவணை (கிளிக் செய்தால் மட்டும் திறக்கும்) ---
+    # --- Follow-Up அட்டவணை (கிளிக் செய்தால் மட்டும் திறக்கும்) ---
     with st.expander(f"📅 Follow-Up அட்டவணை — இன்று / நாளை / நாளை மறுநாள் ({total_fu_count})", expanded=False):
         if total_fu_count == 0:
             st.info("இன்று, நாளை மற்றும் நாளை மறுநாள் Follow-Up கடைகள் எதுவும் இல்லை.")
@@ -235,14 +375,6 @@ with tab1:
             if not day_after_fu.empty:
                 st.success(f"🗓️ நாளை மறுநாள் ({day_after_str}) போக வேண்டிய கடைகள்: {len(day_after_fu)}")
                 st.dataframe(day_after_fu[fu_cols], use_container_width=True, hide_index=True)
-
-    # --- பாக்ஸ் 2: சமீபத்திய ஆய்வுகள் (கிளிக் செய்தால் மட்டும் திறக்கும்) ---
-    recent_count = min(len(logs_df), 15)
-    with st.expander(f"📋 சமீபத்திய ஆய்வுகள் — Recent Inspections ({recent_count})", expanded=False):
-        if not logs_df.empty:
-            st.dataframe(logs_df.tail(15).iloc[::-1], use_container_width=True, hide_index=True)
-        else:
-            st.info("இன்னும் எந்த ஆய்வும் பதிவு செய்யப்படவில்லை.")
 
 # ==========================================
 # TAB 2: NEW INSPECTION ENTRY
@@ -395,7 +527,33 @@ with tab3:
 # TAB 4: HISTORY & REPORTS
 # ==========================================
 with tab4:
+    # --- 1. Fortnightly Diary (15 Days Word Report) ---
+    with st.expander("📄 Fortnightly Diary Report (15 நாட்களுக்கு ஒருமுறை Word டவுன்லோட்)", expanded=True):
+        today_d = date.today()
+        default_start = today_d.replace(day=1) if today_d.day <= 15 else today_d.replace(day=16)
+        default_end = today_d.replace(day=15) if today_d.day <= 15 else today_d
+
+        fd1, fd2, fd3, fd4 = st.columns(4)
+        f_start = fd1.date_input("From Date", value=default_start, key="fd_start")
+        f_end = fd2.date_input("To Date", value=default_end, key="fd_end")
+        insp_name = fd3.text_input("Inspector Name", value="J. Tamilarasi")
+        rng_name = fd4.text_input("Range Name", value="Vadapalani Range")
+
+        if f_start <= f_end:
+            docx_file = generate_fortnightly_docx(f_start, f_end, insp_name, rng_name, logs_df, shops_df)
+            st.download_button(
+                "📥 Download Fortnightly Diary (.docx Word File)",
+                data=docx_file,
+                file_name=f"Fortnightly_Diary_{f_start.strftime('%d-%m-%Y')}_to_{f_end.strftime('%d-%m-%Y')}.docx",
+                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                type="primary"
+            )
+        else:
+            st.error("From Date என்பது To Date-ஐ விட முன்னதாக இருக்க வேண்டும்.")
+
+    st.markdown("---")
     st.subheader("ஆய்வு வரலாறு & ரிப்போர்ட் (History & Download)")
+
     if logs_df.empty:
         st.info("பதிவுகள் எதுவும் இல்லை.")
     else:
@@ -419,11 +577,30 @@ with tab4:
 
         csv_data = filtered_logs.to_csv(index=False).encode("utf-8-sig")
         st.download_button(
-            "📥 Download Report (CSV / Excel Ready)",
+            "📥 Download Full Log (CSV / Excel Ready)",
             data=csv_data,
             file_name=f"Inspection_Report_{date.today()}.csv",
             mime="text/csv"
         )
+
+        # --- 2. Delete Wrong / Duplicate Inspection Entry ---
+        st.markdown("---")
+        with st.expander("🗑️ தவறான / Double Entry-யை நீக்க (Delete Inspection Entry)", expanded=False):
+            del_options = logs_df.iloc[::-1].apply(
+                lambda r: f"{r['Log_ID']} | {r['Inspection_Date']} | {r['firm_name']} ({r['Time_From']} - {r['Time_To']})",
+                axis=1
+            ).tolist()
+
+            selected_del = st.selectbox("நீக்க வேண்டிய பதிவைத் தேர்ந்தெடுக்கவும்:", del_options)
+            if st.button("🗑️ Delete Selected Entry from Google Sheet", type="secondary"):
+                del_log_id = selected_del.split(" | ")[0]
+                with st.spinner("Google Sheet-லிருந்து நீக்கப்படுகிறது..."):
+                    ok = delete_inspection_from_sheet(del_log_id)
+                if ok:
+                    st.success(f"பதிவு ({del_log_id}) Google Sheet-லிருந்து நீக்கப்பட்டது!")
+                    st.rerun()
+                else:
+                    st.error("அந்தப் பதிவைக் கண்டுபிடிக்க முடியவில்லை.")
 
 # ==========================================
 # TAB 5: ADD NEW SHOP
