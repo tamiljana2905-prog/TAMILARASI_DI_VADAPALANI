@@ -1,9 +1,9 @@
 import streamlit as st
 import pandas as pd
-import os
-import re
-import json
+import gspread
+from google.oauth2.service_account import Credentials
 from datetime import date, datetime
+import os
 
 st.set_page_config(
     page_title="Drug Inspection Tracker",
@@ -11,6 +11,11 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="collapsed"
 )
+
+# ==========================================
+# உங்கள் GOOGLE SHEET ID-ஐ இங்கே பேஸ்ட் செய்யவும்
+# ==========================================
+DEFAULT_SHEET_ID = "1RYYZZjta9aoCUNDuwztj7HODVLHEm0628KK2Iv-KETQே"
 
 # --- Navy Blue Styling & Hide Sidebar ---
 st.markdown("""
@@ -53,9 +58,10 @@ st.markdown("""
     </style>
 """, unsafe_allow_html=True)
 
-SHOPS_FILE = "shops_master.csv"
-LOGS_FILE = "inspection_logs.csv"
-CONFIG_FILE = "sync_config.json"
+SCOPES = [
+    "https://www.googleapis.com/auth/spreadsheets",
+    "https://www.googleapis.com/auth/drive"
+]
 
 SHOP_COLS = [
     "Shop_ID", "Shop_Name", "License_No", "Area",
@@ -68,61 +74,121 @@ LOG_COLS = [
     "Cold_Storage_OK", "No_Expired_Drugs", "Status", "Remarks", "Follow_Up_Date"
 ]
 
-# --- Local CSV Storage (Clean, No Sample Data) ---
-def init_files():
-    if not os.path.exists(SHOPS_FILE):
-        pd.DataFrame(columns=SHOP_COLS).to_csv(SHOPS_FILE, index=False)
-    if not os.path.exists(LOGS_FILE):
-        pd.DataFrame(columns=LOG_COLS).to_csv(LOGS_FILE, index=False)
+# --- Google Sheets Connection (Local JSON + Cloud Secrets Support) ---
+@st.cache_resource
+def get_gspread_client():
+    if os.path.exists("service_account.json"):
+        creds = Credentials.from_service_account_file("service_account.json", scopes=SCOPES)
+    elif "gcp_service_account" in st.secrets:
+        creds = Credentials.from_service_account_info(dict(st.secrets["gcp_service_account"]), scopes=SCOPES)
+    else:
+        raise FileNotFoundError("`service_account.json` ஃபைல் இந்த ஃபோல்டரில் இல்லை.")
+    return gspread.authorize(creds)
 
+def get_workbook():
+    client = get_gspread_client()
+    sheet_id = st.secrets.get("SHEET_ID", DEFAULT_SHEET_ID) if hasattr(st, "secrets") else DEFAULT_SHEET_ID
+    return client.open_by_key(sheet_id)
+
+@st.cache_data(ttl=60)
 def load_data():
-    init_files()
-    shops_df = pd.read_csv(SHOPS_FILE, dtype=str).fillna("")
-    logs_df = pd.read_csv(LOGS_FILE, dtype=str).fillna("")
+    wb = get_workbook()
+
+    # 1. Load Shops_Master (or first sheet)
+    try:
+        shops_ws = wb.worksheet("Shops_Master")
+    except gspread.WorksheetNotFound:
+        shops_ws = wb.get_worksheet(0)
+
+    shops_records = shops_ws.get_all_records()
+    shops_df = pd.DataFrame(shops_records).astype(str) if shops_records else pd.DataFrame(columns=SHOP_COLS)
     for c in SHOP_COLS:
         if c not in shops_df.columns:
             shops_df[c] = ""
+    shops_df = shops_df[SHOP_COLS].fillna("")
+
+    # 2. Load or Auto-Create Inspection_Logs
+    try:
+        logs_ws = wb.worksheet("Inspection_Logs")
+    except gspread.WorksheetNotFound:
+        logs_ws = wb.add_worksheet(title="Inspection_Logs", rows="2000", cols="20")
+        logs_ws.append_row(LOG_COLS)
+
+    logs_records = logs_ws.get_all_records()
+    logs_df = pd.DataFrame(logs_records).astype(str) if logs_records else pd.DataFrame(columns=LOG_COLS)
     for c in LOG_COLS:
         if c not in logs_df.columns:
             logs_df[c] = ""
-    return shops_df[SHOP_COLS], logs_df[LOG_COLS]
+    logs_df = logs_df[LOG_COLS].fillna("")
 
-def save_data(shops_df, logs_df):
-    shops_df.to_csv(SHOPS_FILE, index=False)
-    logs_df.to_csv(LOGS_FILE, index=False)
+    return shops_df, logs_df
 
-def load_sync_config():
-    if os.path.exists(CONFIG_FILE):
-        with open(CONFIG_FILE, "r") as f:
-            return json.load(f)
-    return {"sheet_url": "", "gid": "0"}
+def save_inspection_to_sheet(log_row, shop_id, insp_date_str, status):
+    wb = get_workbook()
+    logs_ws = wb.worksheet("Inspection_Logs")
+    logs_ws.append_row(log_row, value_input_option="USER_ENTERED")
 
-def save_sync_config(cfg):
-    with open(CONFIG_FILE, "w") as f:
-        json.dump(cfg, f)
+    try:
+        shops_ws = wb.worksheet("Shops_Master")
+    except gspread.WorksheetNotFound:
+        shops_ws = wb.get_worksheet(0)
 
-def extract_sheet_id(url):
-    match = re.search(r"/spreadsheets/d/([a-zA-Z0-9-_]+)", url)
-    return match.group(1) if match else url.strip()
+    headers = shops_ws.row_values(1)
+    if "Shop_ID" in headers and "Last_Inspected_Date" in headers and "Last_Status" in headers:
+        id_col = headers.index("Shop_ID") + 1
+        date_col = headers.index("Last_Inspected_Date") + 1
+        status_col = headers.index("Last_Status") + 1
+        cell = shops_ws.find(str(shop_id), in_column=id_col)
+        if cell:
+            shops_ws.update_cell(cell.row, date_col, insp_date_str)
+            shops_ws.update_cell(cell.row, status_col, status)
+
+    st.cache_data.clear()
+
+def add_shop_to_sheet(shop_row):
+    wb = get_workbook()
+    try:
+        shops_ws = wb.worksheet("Shops_Master")
+    except gspread.WorksheetNotFound:
+        shops_ws = wb.get_worksheet(0)
+    shops_ws.append_row(shop_row, value_input_option="USER_ENTERED")
+    st.cache_data.clear()
 
 # --- Header ---
-st.markdown("""
-    <div class="main-header">
-        <h2>Drug Inspection Management Portal</h2>
-        <p>Daily Shop Inspections, Compliance Checklist, Remarks & Google Sheet Sync</p>
-    </div>
-""", unsafe_allow_html=True)
+col_h1, col_h2 = st.columns([5, 1])
+with col_h1:
+    st.markdown("""
+        <div class="main-header">
+            <h2>Drug Inspection Management Portal</h2>
+            <p>Live Google Sheets Sync • Daily Inspections, Checklist & Remarks</p>
+        </div>
+    """, unsafe_allow_html=True)
+with col_h2:
+    st.write("")
+    if st.button("🔄 Refresh Sheet", use_container_width=True):
+        st.cache_data.clear()
+        st.rerun()
 
-shops_df, logs_df = load_data()
+# --- Load Live Data ---
+try:
+    shops_df, logs_df = load_data()
+except Exception as e:
+    st.error(f"Google Sheet இணைப்பில் பிழை: {e}")
+    st.info(
+        "சரிபார்க்க வேண்டியவை:\n"
+        "1. `service_account.json` ஃபைல் `TAMIL DRUG INSPECTOR` ஃபோல்டரில் உள்ளதா?\n"
+        "2. `app.py`-ல் உள்ள `DEFAULT_SHEET_ID` சரியாக உள்ளதா?\n"
+        "3. Google Sheet-ல் `client_email` முகவரிக்கு **Editor** அனுமதி கொடுத்துள்ளீர்களா?"
+    )
+    st.stop()
 
 # --- Top Desktop Navigation Tabs ---
-tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
+tab1, tab2, tab3, tab4, tab5 = st.tabs([
     "📊 Dashboard",
     "📝 New Inspection",
     "⏳ Pending Shops",
     "📑 History & Reports",
-    "➕ Add Shop",
-    "🔄 Google Sheet Sync"
+    "➕ Add Shop"
 ])
 
 # ==========================================
@@ -141,9 +207,6 @@ with tab1:
     c3.metric("முடிந்த கடைகள் (Inspected)", inspected_shops)
     c4.metric("நிலுவையில் உள்ளவை (Pending)", pending_shops)
 
-    if total_shops == 0:
-        st.warning("தற்போது கடைகள் எதுவும் இல்லை. மேலே உள்ள **'🔄 Google Sheet Sync'** டேபிற்குச் சென்று உங்கள் Google Sheet-ஐ இணைக்கவும்.")
-
     st.subheader("சமீபத்திய ஆய்வுகள் (Recent Inspections)")
     if not logs_df.empty:
         st.dataframe(logs_df.tail(15).iloc[::-1], use_container_width=True, hide_index=True)
@@ -157,7 +220,7 @@ with tab2:
     st.subheader("புதிய ஆய்வுப் பதிவு (Log Daily Inspection)")
 
     if shops_df.empty:
-        st.warning("முதலில் **'🔄 Google Sheet Sync'** அல்லது **'➕ Add Shop'** வழியாக கடைகளைச் சேர்க்கவும்.")
+        st.warning("Google Sheet-ல் கடைகளின் விவரம் இல்லை.")
     else:
         areas = ["All Areas"] + sorted([a for a in shops_df["Area"].unique().tolist() if a.strip() != ""])
         col_a, col_b = st.columns([1, 2])
@@ -202,35 +265,32 @@ with tab2:
 
             remarks = st.text_area("விரிவான குறிப்புகள் (Remarks)", height=120)
 
-            if st.form_submit_button("✅ Save Inspection", type="primary"):
+            if st.form_submit_button("✅ Save to Google Sheet", type="primary"):
                 log_id = f"INSP-{datetime.now().strftime('%Y%m%d%H%M%S')}"
                 insp_date_str = insp_date.strftime("%Y-%m-%d")
                 follow_up_str = follow_up.strftime("%Y-%m-%d") if follow_up else ""
 
-                new_log = pd.DataFrame([{
-                    "Log_ID": log_id,
-                    "Inspection_Date": insp_date_str,
-                    "Shop_ID": shop_row["Shop_ID"],
-                    "Shop_Name": shop_row["Shop_Name"],
-                    "License_No": shop_row["License_No"],
-                    "Area": shop_row["Area"],
-                    "Inspection_Type": insp_type,
-                    "Pharmacist_Present": "Yes" if pharmacist_ok else "No",
-                    "License_Valid": "Yes" if license_ok else "No",
-                    "Schedule_H_H1_OK": "Yes" if schedule_ok else "No",
-                    "Cold_Storage_OK": "Yes" if cold_ok else "No",
-                    "No_Expired_Drugs": "Yes" if no_expired else "No",
-                    "Status": status,
-                    "Remarks": remarks.strip(),
-                    "Follow_Up_Date": follow_up_str
-                }])
+                new_row = [
+                    log_id,
+                    insp_date_str,
+                    shop_row["Shop_ID"],
+                    shop_row["Shop_Name"],
+                    shop_row["License_No"],
+                    shop_row["Area"],
+                    insp_type,
+                    "Yes" if pharmacist_ok else "No",
+                    "Yes" if license_ok else "No",
+                    "Yes" if schedule_ok else "No",
+                    "Yes" if cold_ok else "No",
+                    "Yes" if no_expired else "No",
+                    status,
+                    remarks.strip(),
+                    follow_up_str
+                ]
 
-                logs_df = pd.concat([logs_df, new_log], ignore_index=True)
-                shops_df.loc[shops_df["Shop_ID"] == selected_id, "Last_Inspected_Date"] = insp_date_str
-                shops_df.loc[shops_df["Shop_ID"] == selected_id, "Last_Status"] = status
-
-                save_data(shops_df, logs_df)
-                st.success(f"பதிவு சேமிக்கப்பட்டது! (Log ID: {log_id})")
+                with st.spinner("Google Sheet-ல் சேமிக்கப்படுகிறது..."):
+                    save_inspection_to_sheet(new_row, shop_row["Shop_ID"], insp_date_str, status)
+                st.success(f"பதிவு Google Sheet-ல் சேமிக்கப்பட்டது! (Log ID: {log_id})")
                 st.rerun()
 
 # ==========================================
@@ -278,7 +338,7 @@ with tab4:
 # TAB 5: ADD NEW SHOP
 # ==========================================
 with tab5:
-    st.subheader("புதிய கடை சேர்க்க (Add Shop)")
+    st.subheader("புதிய கடை சேர்க்க (Add Shop to Google Sheet)")
     with st.form("add_shop_form", clear_on_submit=True):
         c1, c2 = st.columns(2)
         s_name = c1.text_input("Shop Name*")
@@ -291,115 +351,10 @@ with tab5:
         if st.form_submit_button("➕ Add Shop", type="primary"):
             if s_name and s_lic and s_area:
                 new_id = f"SH{len(shops_df) + 1:03d}"
-                new_shop = pd.DataFrame([{
-                    "Shop_ID": new_id, "Shop_Name": s_name, "License_No": s_lic,
-                    "Area": s_area, "Owner_Name": s_owner, "Phone": s_phone,
-                    "Last_Inspected_Date": "", "Last_Status": ""
-                }])
-                shops_df = pd.concat([shops_df, new_shop], ignore_index=True)
-                save_data(shops_df, logs_df)
-                st.success(f"{s_name} ({new_id}) சேர்க்கப்பட்டது!")
+                new_shop_row = [new_id, s_name, s_lic, s_area, s_owner, s_phone, "", ""]
+                with st.spinner("Google Sheet-ல் சேர்க்கப்படுகிறது..."):
+                    add_shop_to_sheet(new_shop_row)
+                st.success(f"{s_name} ({new_id}) Google Sheet-ல் சேர்க்கப்பட்டது!")
                 st.rerun()
             else:
                 st.error("Shop Name, License No, மற்றும் Area கட்டாயம்.")
-
-# ==========================================
-# TAB 6: GOOGLE SHEET MERGE & SYNC
-# ==========================================
-with tab6:
-    st.subheader("🔄 Google Sheet Merge & Sync")
-
-    cfg = load_sync_config()
-
-    st.markdown("### 1. Quick Import / Merge (Google Sheet Link மூலம்)")
-    st.caption("உங்கள் Google Sheet-ல் Share → 'Anyone with the link' (Viewer) என மாற்றிவிட்டு, அதன் URL-ஐ கீழே பேஸ்ட் செய்யவும்.")
-
-    col_u1, col_u2 = st.columns([3, 1])
-    sheet_url = col_u1.text_input("Google Sheet URL", value=cfg.get("sheet_url", ""), placeholder="https://docs.google.com/spreadsheets/d/...")
-    gid = col_u2.text_input("Sheet GID (Default: 0)", value=cfg.get("gid", "0"))
-
-    if st.button("⬇️ Fetch & Merge Shops from Google Sheet", type="primary"):
-        if not sheet_url.strip():
-            st.error("Google Sheet URL-ஐ உள்ளிடவும்.")
-        else:
-            try:
-                sheet_id = extract_sheet_id(sheet_url)
-                csv_export_url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=csv&gid={gid}"
-                incoming_df = pd.read_csv(csv_export_url, dtype=str).fillna("")
-
-                # Save URL for next time
-                save_sync_config({"sheet_url": sheet_url, "gid": gid})
-
-                # Map or ensure required columns
-                for col in SHOP_COLS:
-                    if col not in incoming_df.columns:
-                        incoming_df[col] = ""
-
-                # Auto-generate Shop_ID if empty
-                for idx, row in incoming_df.iterrows():
-                    if not str(row["Shop_ID"]).strip():
-                        incoming_df.at[idx, "Shop_ID"] = f"SH{idx + 1:03d}"
-
-                incoming_df = incoming_df[SHOP_COLS]
-
-                # Merge without overwriting existing Last_Inspected_Date
-                if not shops_df.empty:
-                    existing_dates = shops_df.set_index("Shop_ID")[["Last_Inspected_Date", "Last_Status"]].to_dict("index")
-                    for idx, row in incoming_df.iterrows():
-                        sid = row["Shop_ID"]
-                        if sid in existing_dates and existing_dates[sid]["Last_Inspected_Date"]:
-                            incoming_df.at[idx, "Last_Inspected_Date"] = existing_dates[sid]["Last_Inspected_Date"]
-                            incoming_df.at[idx, "Last_Status"] = existing_dates[sid]["Last_Status"]
-
-                save_data(incoming_df, logs_df)
-                st.success(f"வெற்றி! மொத்தம் {len(incoming_df)} கடைகள் Google Sheet-லிருந்து Merge செய்யப்பட்டுவிட்டன.")
-                st.rerun()
-            except Exception as e:
-                st.error(f"Google Sheet-ஐப் படிப்பதில் பிழை: {e}")
-                st.info("உங்கள் Sheet 'Anyone with the link (Viewer)' என Share செய்யப்பட்டுள்ளதா எனச் சரிபார்க்கவும்.")
-
-    st.divider()
-
-    st.markdown("### 2. Full 2-Way Sync (Push Logs back to Google Sheet)")
-    st.caption("தினசரி Inspection Logs-ஐ நேரடியாக Google Sheet-க்கு அப்டேட் செய்ய, Google Cloud Service Account JSON ஃபைலை அப்லோட் செய்யவும்.")
-
-    json_file = st.file_uploader("Upload Service Account JSON Key", type=["json"])
-    if st.button("⬆️ Push Local Data & Logs to Google Sheet"):
-        if not json_file or not sheet_url.strip():
-            st.error("Google Sheet URL மற்றும் Service Account JSON இரண்டும் தேவை.")
-        else:
-            try:
-                import gspread
-                from google.oauth2.service_account import Credentials
-
-                creds_dict = json.load(json_file)
-                scopes = [
-                    "https://www.googleapis.com/auth/spreadsheets",
-                    "https://www.googleapis.com/auth/drive"
-                ]
-                creds = Credentials.from_service_account_info(creds_dict, scopes=scopes)
-                client = gspread.authorize(creds)
-                wb = client.open_by_key(extract_sheet_id(sheet_url))
-
-                # Update Shops_Master
-                try:
-                    ws_shops = wb.worksheet("Shops_Master")
-                except Exception:
-                    ws_shops = wb.add_worksheet(title="Shops_Master", rows="1000", cols="20")
-                ws_shops.clear()
-                ws_shops.update([shops_df.columns.values.tolist()] + shops_df.values.tolist())
-
-                # Update Inspection_Logs
-                try:
-                    ws_logs = wb.worksheet("Inspection_Logs")
-                except Exception:
-                    ws_logs = wb.add_worksheet(title="Inspection_Logs", rows="2000", cols="20")
-                ws_logs.clear()
-                ws_logs.update([logs_df.columns.values.tolist()] + logs_df.values.tolist())
-
-                st.success("Shops_Master மற்றும் Inspection_Logs இரண்டும் Google Sheet-ல் வெற்றிகரமாக Sync ஆகிவிட்டன!")
-            except ImportError:
-                st.error("2-Way Sync-க்கு `gspread` மற்றும் `google-auth` தேவை. CMD-ல் `pip install gspread google-auth` ரன் செய்யவும்.")
-            except Exception as e:
-                st.error(f"Sync பிழை: {e}")
-
