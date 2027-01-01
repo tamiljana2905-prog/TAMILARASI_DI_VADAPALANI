@@ -345,20 +345,84 @@ tab1, tab2, tab3, tab4, tab5 = st.tabs([
 # ==========================================
 with tab1:
     total_shops = len(shops_df)
-    inspected_shops = len(shops_df[shops_df["Last_Inspected_Date"].str.strip() != ""])
-    pending_shops = total_shops - inspected_shops
+    inspected_df = shops_df[shops_df["Last_Inspected_Date"].str.strip() != ""]
+    pending_df_dash = shops_df[shops_df["Last_Inspected_Date"].str.strip() == ""]
+    inspected_shops = len(inspected_df)
+    pending_shops = len(pending_df_dash)
+
     today_str = date.today().strftime("%Y-%m-%d")
     tomorrow_str = (date.today() + timedelta(days=1)).strftime("%Y-%m-%d")
     day_after_str = (date.today() + timedelta(days=2)).strftime("%Y-%m-%d")
 
     # Includes all inspections logged today (including Grant & Surrender)
-    today_count = len(logs_df[logs_df["Inspection_Date"] == today_str])
+    today_logs_df = logs_df[logs_df["Inspection_Date"] == today_str]
+    today_count = len(today_logs_df)
+
+    # Track which card is currently open
+    if "dash_view" not in st.session_state:
+        st.session_state.dash_view = None
+
+    def toggle_dash_view(view_name):
+        if st.session_state.dash_view == view_name:
+            st.session_state.dash_view = None
+        else:
+            st.session_state.dash_view = view_name
 
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Total Firms", total_shops)
-    c2.metric("Today's Inspections", today_count)
-    c3.metric("Inspected Firms", inspected_shops)
-    c4.metric("Pending Firms", pending_shops)
+    with c1:
+        st.metric("Total Firms", total_shops)
+        lbl = "▲ Hide" if st.session_state.dash_view == "total" else "▼ View"
+        if st.button(lbl, key="btn_total", use_container_width=True):
+            toggle_dash_view("total")
+            st.rerun()
+
+    with c2:
+        st.metric("Today's Inspections", today_count)
+        lbl = "▲ Hide" if st.session_state.dash_view == "today" else "▼ View"
+        if st.button(lbl, key="btn_today", use_container_width=True):
+            toggle_dash_view("today")
+            st.rerun()
+
+    with c3:
+        st.metric("Inspected Firms", inspected_shops)
+        lbl = "▲ Hide" if st.session_state.dash_view == "inspected" else "▼ View"
+        if st.button(lbl, key="btn_inspected", use_container_width=True):
+            toggle_dash_view("inspected")
+            st.rerun()
+
+    with c4:
+        st.metric("Pending Firms", pending_shops)
+        lbl = "▲ Hide" if st.session_state.dash_view == "pending" else "▼ View"
+        if st.button(lbl, key="btn_pending", use_container_width=True):
+            toggle_dash_view("pending")
+            st.rerun()
+
+    # --- Display Selected Card Details ---
+    if st.session_state.dash_view == "total":
+        st.markdown(f"#### All Firms ({total_shops})")
+        st.dataframe(shops_df[SHOP_COLS], use_container_width=True, hide_index=True)
+
+    elif st.session_state.dash_view == "today":
+        st.markdown(f"#### Today's Inspections — {today_str} ({today_count})")
+        if not today_logs_df.empty:
+            st.dataframe(today_logs_df.iloc[::-1], use_container_width=True, hide_index=True)
+        else:
+            st.info("No inspections logged today.")
+
+    elif st.session_state.dash_view == "inspected":
+        st.markdown(f"#### Inspected Firms ({inspected_shops})")
+        if not inspected_df.empty:
+            insp_cols = ["S.NO", "firm_name", "business_licence_type", "pin_code", "Last_Inspected_Date", "Last_Status"]
+            st.dataframe(inspected_df[insp_cols], use_container_width=True, hide_index=True)
+        else:
+            st.info("No firms inspected yet.")
+
+    elif st.session_state.dash_view == "pending":
+        st.markdown(f"#### Pending Firms ({pending_shops})")
+        if not pending_df_dash.empty:
+            st.dataframe(pending_df_dash[SHOP_COLS], use_container_width=True, hide_index=True)
+        else:
+            st.success("All firms have been inspected!")
 
     st.write("")
 
@@ -391,6 +455,7 @@ with tab1:
             if not day_after_fu.empty:
                 st.success(f"🗓️ Due Day After Tomorrow ({day_after_str}): {len(day_after_fu)} firm(s)")
                 st.dataframe(day_after_fu[fu_cols], use_container_width=True, hide_index=True)
+
 
 # ==========================================
 # TAB 2: NEW INSPECTION ENTRY
