@@ -97,19 +97,25 @@ def get_workbook():
     sheet_id = st.secrets.get("SHEET_ID", DEFAULT_SHEET_ID) if hasattr(st, "secrets") else DEFAULT_SHEET_ID
     return client.open_by_key(sheet_id)
 
+def ws_to_df(ws, expected_cols):
+    values = ws.get_all_values()
+    if not values or len(values) < 2:
+        return pd.DataFrame(columns=expected_cols)
+    headers = [h.strip() for h in values[0]]
+    df = pd.DataFrame(values[1:], columns=headers)
+    df = df.loc[:, df.columns != ""]
+    for c in expected_cols:
+        if c not in df.columns:
+            df[c] = ""
+    return df[expected_cols].fillna("")
+
 @st.cache_data(ttl=60)
 def load_data():
     wb = get_workbook()
 
     # 1. Load Master Sheet (first tab)
     shops_ws = wb.get_worksheet(0)
-    shops_records = shops_ws.get_all_records()
-    shops_df = pd.DataFrame(shops_records).astype(str) if shops_records else pd.DataFrame(columns=SHOP_COLS)
-    shops_df.columns = [c.strip() for c in shops_df.columns]
-    for c in SHOP_COLS:
-        if c not in shops_df.columns:
-            shops_df[c] = ""
-    shops_df = shops_df[SHOP_COLS].fillna("")
+    shops_df = ws_to_df(shops_ws, SHOP_COLS)
 
     # 2. Load or Auto-Create Inspection_Logs
     try:
@@ -118,22 +124,24 @@ def load_data():
         logs_ws = wb.add_worksheet(title="Inspection_Logs", rows="2000", cols="20")
         logs_ws.append_row(LOG_COLS)
 
-    logs_records = logs_ws.get_all_records()
-    logs_df = pd.DataFrame(logs_records).astype(str) if logs_records else pd.DataFrame(columns=LOG_COLS)
-    for c in LOG_COLS:
-        if c not in logs_df.columns:
-            logs_df[c] = ""
-    logs_df = logs_df[LOG_COLS].fillna("")
+    logs_df = ws_to_df(logs_ws, LOG_COLS)
 
-    # Compute Last_Inspected_Date & Last_Status from Inspection_Logs
+    # Compute Last_Inspected_Date & Last_Status from Inspection_Logs (excluding Grant & Surrender)
     if not logs_df.empty and not shops_df.empty:
-        latest_logs = (
-            logs_df.sort_values("Inspection_Date")
-            .groupby("S.NO", as_index=False)
-            .last()[["S.NO", "Inspection_Date", "Status"]]
-            .rename(columns={"Inspection_Date": "Last_Inspected_Date", "Status": "Last_Status"})
-        )
-        shops_df = shops_df.merge(latest_logs, on="S.NO", how="left").fillna("")
+        non_excluded_logs = logs_df[
+            ~logs_df["Inspection_Type"].str.strip().str.lower().isin(["grant", "surrender"])
+        ]
+        if not non_excluded_logs.empty:
+            latest_logs = (
+                non_excluded_logs.sort_values("Inspection_Date")
+                .groupby("S.NO", as_index=False)
+                .last()[["S.NO", "Inspection_Date", "Status"]]
+                .rename(columns={"Inspection_Date": "Last_Inspected_Date", "Status": "Last_Status"})
+            )
+            shops_df = shops_df.merge(latest_logs, on="S.NO", how="left").fillna("")
+        else:
+            shops_df["Last_Inspected_Date"] = ""
+            shops_df["Last_Status"] = ""
     else:
         shops_df["Last_Inspected_Date"] = ""
         shops_df["Last_Status"] = ""
@@ -342,6 +350,8 @@ with tab1:
     today_str = date.today().strftime("%Y-%m-%d")
     tomorrow_str = (date.today() + timedelta(days=1)).strftime("%Y-%m-%d")
     day_after_str = (date.today() + timedelta(days=2)).strftime("%Y-%m-%d")
+
+    # Includes all inspections logged today (including Grant & Surrender)
     today_count = len(logs_df[logs_df["Inspection_Date"] == today_str])
 
     c1, c2, c3, c4 = st.columns(4)
@@ -486,7 +496,7 @@ with tab2:
                 c4, c5 = st.columns(2)
                 status = c4.selectbox(
                     "Action / Status",
-                    ["Satisfactory", "Verbal Warning", "Stop Sale / Seizure", "Case Initiated"]
+                    ["Satisfactory", "Verbal Warning", "Stop Sale / Seizure", "Case Initiated", "Grant"]
                 )
                 follow_up = c5.date_input("Follow-Up Date (Optional)", value=None)
 
